@@ -4,7 +4,16 @@ Open Cadence.app, then hover at the top center of the built-in display. When idl
 
 Cadence uses the current macOS Now Playing session. Browsers, videos and podcasts may take over that session. Players determine which data and controls are available. Animated bars indicate playback, not measured sound levels. The app records no audio. Only opt-in lyric searches use the network. It does not install a login item.
 
-## New in 1.3
+## New in 1.4
+
+- Click the animated bars on the right, the idle audio icon, or the menu bar’s **Audio Output** submenu. Pick an available output to change the Mac’s default sound output. Connect Bluetooth devices in macOS first. Silent Preview leaves real output settings alone.
+- The checked output has its own **Fine Volume**, **Volume Gestures** and **Show on Connect** settings. They follow the Core Audio device identifier, even if two devices have the same name. The old Fine Volume setting is the initial default. No volume is restored on switching.
+- Output details show the physical PCM stream’s reported bit depth and rate when available, otherwise the nominal rate. These cannot establish the source recording’s quality or the wireless codec.
+- **Notch Alignment** adjusts center, width and height for this display. Reset This Display returns to automatic sizing. Changes take effect without restarting.
+- **Focus Mode** suppresses hover, track and connection expansions until turned off. Click the cover to open manually. Volume gestures still work when enabled.
+- Cadence rechecks the pointer on movement and after Spaces changes without polling. Pinned playback stays expanded, while unpinned playback collapses at a desktop switch.
+
+## Controls introduced in 1.3
 
 - Hold Option while scrolling for slower volume adjustment, or enable Fine Volume in the waveform menu to keep it on. Fine mode uses three times the finger travel per percentage point. Actual steps depend on the device. No gain or volume changes are made on connection.
 - Choose Audio Output to see the current system output. USB DACs show their nominal sample rate when available. This is the device setting, not an indication of track quality. A player using a separate exclusive output may differ. Use the DAC control if macOS cannot set the volume.

@@ -42,6 +42,8 @@ final class AudioOutput {
     private var previous: AudioDeviceID?
     private var previewLevel = 50
     var onOutput: ((Notice) -> Void)?
+    var allowReport: () -> Bool = { true }
+    var onRoute: (() -> Void)?
     private let worker = DispatchQueue(label:"Cadence.volume",qos:.userInteractive)
     private var busy = false
     private var accumulated = 0
@@ -117,6 +119,7 @@ final class AudioOutput {
         generation += 1
         accumulated = 0
         previous = next
+        onRoute?()
         pending?.cancel()
         let task = DispatchWorkItem { [weak self] in self?.report() }
         pending = task
@@ -136,6 +139,7 @@ final class AudioOutput {
     }
 
     func report(manual: Bool = false) {
+        guard manual || allowReport() else { return }
         guard let id = device, id != 0 else {
             if manual { onOutput?(.output("speaker.slash","No output selected","")) }
             return
@@ -145,7 +149,7 @@ final class AudioOutput {
             return raw.takeRetainedValue() as String
         }
         let transport = read(id,kAudioDevicePropertyTransportType,UInt32(0)) ?? 0
-        let rate = Self.rateLabel(read(id,kAudioDevicePropertyNominalSampleRate,0.0) ?? 0)
+        let rate = describe(id)?.format ?? ""
         let label = string(kAudioObjectPropertyName)
         let name = label.isEmpty ? "Audio output" : label
         let bluetooth = [kAudioDeviceTransportTypeBluetooth,kAudioDeviceTransportTypeBluetoothLE].contains(transport)
@@ -185,4 +189,98 @@ final class AudioOutput {
 enum Notice: Equatable {
     case volume(Int?)
     case output(String,String,String)
+}
+
+struct OutputDevice {
+    let id: AudioDeviceID
+    let uid: String
+    let name: String
+    let format: String
+    let icon: String
+
+    func preference(_ key:String, defaults:UserDefaults = .standard) -> Bool {
+        if let saved = defaults.dictionary(forKey:"device."+uid)?[key] as? Bool { return saved }
+        return key == "fine" ? defaults.bool(forKey:"fineVolume") : true
+    }
+    func toggle(_ key:String, defaults:UserDefaults = .standard) {
+        var saved = defaults.dictionary(forKey:"device."+uid) ?? [:]
+        saved[key] = !preference(key,defaults:defaults)
+        defaults.set(saved,forKey:"device."+uid)
+    }
+}
+
+extension AudioOutput {
+    private func ids(_ id:AudioObjectID,_ selector:AudioObjectPropertySelector,output:Bool = false) -> [AudioObjectID] {
+        var key = AudioObjectPropertyAddress(mSelector:selector,
+            mScope:output ? kAudioDevicePropertyScopeOutput : kAudioObjectPropertyScopeGlobal,
+            mElement:kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id,&key,0,nil,&size) == noErr,size > 0 else { return [] }
+        let stride = MemoryLayout<AudioObjectID>.stride
+        var values = [AudioObjectID](repeating:0,count:Int(size)/stride)
+        guard !values.isEmpty,Int(size)%stride == 0,
+              AudioObjectGetPropertyData(id,&key,0,nil,&size,&values) == noErr else { return [] }
+        return Array(values.prefix(Int(size)/stride))
+    }
+
+    private func propertyString(_ id:AudioObjectID,_ key:AudioObjectPropertySelector) -> String? {
+        guard let raw = read(id,key,Optional<Unmanaged<CFString>>.none) ?? nil else { return nil }
+        return raw.takeRetainedValue() as String
+    }
+    static func formatLabel(_ format:AudioStreamBasicDescription?,rate:Double) -> String {
+        var details = [String]()
+        if let f = format, f.mFormatID == kAudioFormatLinearPCM, f.mBitsPerChannel > 0 {
+            let kind = f.mFormatFlags & kAudioFormatFlagIsFloat != 0 ? " float" : ""
+            details.append("\(f.mBitsPerChannel)-bit"+kind)
+        }
+        let sample = rateLabel(format?.mSampleRate ?? rate)
+        if !sample.isEmpty { details.append(sample) }
+        return details.joined(separator:" · ")
+    }
+    private func describe(_ id:AudioDeviceID) -> OutputDevice? {
+        guard let uid = propertyString(id,kAudioDevicePropertyDeviceUID), !uid.isEmpty,
+              let name = propertyString(id,kAudioObjectPropertyName) else { return nil }
+        let streams = ids(id,kAudioDevicePropertyStreams,output:true)
+        guard let stream = streams.first else { return nil }
+        let physical = read(stream,kAudioStreamPropertyPhysicalFormat,AudioStreamBasicDescription())
+        let rate = read(id,kAudioDevicePropertyNominalSampleRate,0.0) ?? 0
+        let icon: String
+        switch read(id,kAudioDevicePropertyTransportType,UInt32(0)) {
+        case kAudioDeviceTransportTypeUSB: icon = "cable.connector"
+        case kAudioDeviceTransportTypeBluetooth,kAudioDeviceTransportTypeBluetoothLE:
+            icon = name.localizedCaseInsensitiveContains("airpods") ? "airpodspro" : "headphones"
+        case kAudioDeviceTransportTypeAirPlay: icon = "airplayaudio"
+        case kAudioDeviceTransportTypeHDMI,kAudioDeviceTransportTypeDisplayPort: icon = "display"
+        default: icon = "speaker.wave.2"
+        }
+        return OutputDevice(id:id,uid:uid,name:name,format:Self.formatLabel(physical,rate:rate),icon:icon)
+    }
+    var current: OutputDevice? { device.flatMap(describe) }
+    func available() -> [OutputDevice] {
+        ids(system,kAudioHardwarePropertyDevices).compactMap { id in
+            guard read(id,kAudioDevicePropertyDeviceIsAlive,UInt32(0)) == 1,
+                  read(id,kAudioDevicePropertyDeviceCanBeDefaultDevice,UInt32(0),output:true) == 1,
+                  read(id,kAudioDevicePropertyIsHidden,UInt32(0)) != 1 else { return nil }
+            return describe(id)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    // IDs can be reused after a disconnect. Verify the persistent UID before writing.
+    static func request(_ output:OutputDevice,lookup:(AudioDeviceID)->String?,
+                        write:(AudioDeviceID)->Bool) -> Bool {
+        guard lookup(output.id) == output.uid else { return false }
+        return write(output.id)
+    }
+    func select(_ output:OutputDevice, done:@escaping (Bool)->Void) {
+        worker.async {
+            let ok = Self.request(output,lookup:{ self.propertyString($0,kAudioDevicePropertyDeviceUID) }) { target in
+                var id = target
+                var key = AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDefaultOutputDevice,
+                    mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+                return AudioObjectSetPropertyData(self.system,&key,0,nil,UInt32(MemoryLayout.size(ofValue:id)),&id) == noErr
+            }
+            DispatchQueue.main.asyncAfter(deadline:.now() + (ok ? 0.45 : 0)) {
+                done(ok && self.current?.uid == output.uid)
+            }
+        }
+    }
 }

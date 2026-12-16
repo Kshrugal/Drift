@@ -4,8 +4,10 @@ import Combine
 final class IslandPanel: NSPanel {
     // This panel deliberately occupies the menu-bar area, even after a display change.
     override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
+    var moved: (() -> Void)?
     var scroll: ((NSEvent) -> Void)?
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .mouseMoved { moved?() }
         if event.type == .scrollWheel {
             if event.momentumPhase.isEmpty && !event.phase.contains(.cancelled) { scroll?(event) }
             return
@@ -15,18 +17,18 @@ final class IslandPanel: NSPanel {
 }
 
 final class Surface: NSHostingView<Island> {
-    var hover: (Bool) -> Void = { _ in }
+    var check: () -> Void = {}
     private var area: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let next = NSTrackingArea(rect: .zero,options: [.mouseEnteredAndExited,.activeAlways,.inVisibleRect],
-                                  owner: self,userInfo: nil)
+        guard area == nil else { return }
+        let next = NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.mouseMoved,.activeAlways,.inVisibleRect],
+                                  owner:self,userInfo:nil)
         addTrackingArea(next)
         area = next
     }
-    override func mouseEntered(with event: NSEvent) { hover(true) }
-    override func mouseExited(with event: NSEvent) { hover(false) }
+    override func mouseEntered(with event:NSEvent) { check() }
+    override func mouseExited(with event:NSEvent) { check() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -35,13 +37,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let layout = Layout()
     var panel: IslandPanel!
     let audio = AudioOutput()
-    private var gestures = GestureFilter()
-    private var fineItem: NSMenuItem!
-    private var fine = UserDefaults.standard.bool(forKey:"fineVolume")
+    var gestures = GestureFilter()
+    var gesturesEnabled = true
+    var announce = true
+    var pickerOpen = false
+    var displayKey = "alignment"
+    var focus = UserDefaults.standard.bool(forKey:"focus")
+    private var focusItem: NSMenuItem!
+    private var outputsItem: NSMenuItem!
+    private var alignmentItem: NSMenuItem!
+    var pointerInside = false
+    private var recovering = false
+    private var recovery: DispatchWorkItem?
+    var fine = UserDefaults.standard.bool(forKey:"fineVolume")
     private var previousTrack = ""
     private var lastTick = -1.0
     private var noticeTimer: DispatchWorkItem?
-    private var songTimer: DispatchWorkItem?
+    var songTimer: DispatchWorkItem?
     private var songsItem: NSMenuItem!
     private var lyricsItem: NSMenuItem!
     var status: NSStatusItem!
@@ -67,20 +79,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.handle(action)
             }
         }
+        audio.onRoute = { [weak self] in self?.refreshPreferences() }
         audio.onOutput = { [weak self] notice in self?.notify(notice,seconds:2.6) }
+        audio.allowReport = { [weak self] in
+            guard let self else { return false }
+            return self.announce && !self.focus && !self.hidden && !self.player.demo
+        }
+        refreshPreferences()
         audio.start()
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.isMovable = false
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
-        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
+        panel.isFloatingPanel = true
+        panel.acceptsMouseMovedEvents = true
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
+        panel.collectionBehavior = [.canJoinAllSpaces,.canJoinAllApplications,.fullScreenAuxiliary,.stationary,.ignoresCycle]
         panel.animationBehavior = .none
         let view = Surface(rootView: Island(player: player,layout: layout))
         view.safeAreaRegions = []
         view.sizingOptions = []
-        view.hover = { [weak self] inside in self?.hover(inside) }
+        view.check = { [weak self] in self?.checkPointer() }
+        panel.moved = view.check
+        layout.outputs = { [weak self] in self?.presentOutputs() }
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(spaceChanged),
+            name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         // The hosting view stays at full size even when the window clips its edges.
         let viewport = NSView()
         viewport.clipsToBounds = true
@@ -100,8 +124,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hapticItem = menu.addItem(withTitle: "Trackpad Haptics",action: #selector(toggleHaptics),keyEquivalent: "")
         songsItem = menu.addItem(withTitle: "Show Track Changes",action:#selector(toggleSongs),keyEquivalent:"")
         lyricsItem = menu.addItem(withTitle: "Allow LRCLIB Lyrics",action:#selector(toggleLyrics),keyEquivalent:"")
-        fineItem = menu.addItem(withTitle:"Fine Volume",action:#selector(toggleFine),keyEquivalent:"")
-        menu.addItem(withTitle:"Audio Output",action:#selector(outputInfo),keyEquivalent:"")
+        outputsItem = menu.addItem(withTitle:"Audio Output",action:nil,keyEquivalent:"")
+        focusItem = menu.addItem(withTitle:"Focus Mode",action:#selector(toggleFocus),keyEquivalent:"")
+        alignmentItem = menu.addItem(withTitle:"Notch Alignment",action:nil,keyEquivalent:"")
         hideItem = menu.addItem(withTitle: "Hide Island",action: #selector(hide),keyEquivalent: "h")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Cadence",action: #selector(NSApplication.terminate(_:)),keyEquivalent: "q")
@@ -114,10 +139,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let initial = self.previousTrack.isEmpty
                     self.previousTrack = id
                     self.songTimer?.cancel()
-                    if !initial && playing && !self.layout.pinned && !self.hidden && (!self.layout.open || self.layout.peek)
+                    if !initial && !self.focus && !self.recovering && playing && !self.layout.pinned && !self.hidden && (!self.layout.open || self.layout.peek)
                         && !UserDefaults.standard.bool(forKey:"disableSongs") {
                         let task = DispatchWorkItem { [weak self] in
-                            guard let self,!self.hidden,self.player.track.identity == id,
+                            guard let self,!self.focus,!self.recovering,!self.hidden,self.player.track.identity == id,
                                   self.player.track.playing,(!self.layout.open || self.layout.peek) else { return }
                             self.show(peek:true)
                             self.dismissLater(2.4)
@@ -143,6 +168,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func configure() {
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first else { return }
+        if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+           let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() {
+            displayKey = "alignment." + (CFUUIDCreateString(nil,uuid) as String)
+        }
         center = screen.frame.midX
         ceiling = screen.frame.maxY
         layout.hardware = screen.safeAreaInsets.top > 0
@@ -152,9 +181,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             layout.notch = max(100,right.minX-left.maxX)
             center = (left.maxX + right.minX)/2
         }
+        let correction = alignment
+        center += CGFloat(correction.horizontal)
+        layout.notch += CGFloat(correction.width)
+        layout.top = max(26,layout.top + CGFloat(correction.height))
         panel.contentView?.subviews.first?.setFrameSize(NSSize(width: layout.width+30,height: layout.height+24))
         fit(layout.open)
         if !hidden { panel.orderFrontRegardless() }
+        DispatchQueue.main.async { [weak self] in self?.checkPointer() }
     }
     func fit(_ large: Bool) {
         let width = large ? layout.width+30 : layout.notch+(player.track.active ? 100 : 18)
@@ -169,13 +203,54 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
+    static func contains(_ p:NSPoint, in frame:NSRect) -> Bool {
+        p.x >= frame.minX && p.x <= frame.maxX && p.y >= frame.minY && p.y <= frame.maxY
+    }
+    private var underPointer:Bool {
+        var frame = panel.frame
+        if !layout.open {
+            let width = layout.notch + (player.track.active ? 100 : 18)
+            frame = NSRect(x:center-width/2,y:ceiling-layout.top-2,width:width,height:layout.top+2)
+        }
+        return Self.contains(NSEvent.mouseLocation,in:frame)
+    }
+    @objc func spaceChanged() {
+        guard !hidden else { return }
+        recovering = true
+        songTimer?.cancel()
+        delayed?.cancel()
+        pointerInside = false
+        if !layout.pinned {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) { layout.open = false; layout.peek = false }
+        }
+        fit(layout.open)
+        panel.orderFrontRegardless()
+        recovery?.cancel()
+        let resume = DispatchWorkItem { [weak self] in
+            self?.recovering = false
+            self?.checkPointer()
+        }
+        recovery = resume
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.15,execute:resume)
+    }
+    func checkPointer() {
+        guard !hidden,!pickerOpen,!recovering else { return }
+        let inside = underPointer
+        guard pointerInside != inside else { return }
+        pointerInside = inside
+        if inside && focus && !layout.open { return }
+        hover(inside)
+    }
     func hover(_ inside: Bool) {
         delayed?.cancel()
         if inside {
             if layout.peek { layout.peek = false; return }
             guard !layout.open else { return }
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.panel.frame.contains(NSEvent.mouseLocation) else { return }
+                guard let self,!self.focus,!self.hidden,!self.recovering else { return }
+                guard self.underPointer else { self.pointerInside = false; return }
                 self.show()
                 Touch.tick()
             }
@@ -195,7 +270,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func dismissLater(_ delay: Double) {
         delayed?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self,!self.layout.pinned,!self.panel.frame.contains(NSEvent.mouseLocation) else { return }
+            guard let self,!self.pickerOpen,!self.layout.pinned,!self.underPointer else { return }
+            self.pointerInside = false
             self.layout.open = false
             self.layout.peek = false
             self.shrink()
@@ -213,7 +289,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now()+0.32,execute: work)
     }
     func menuWillOpen(_ menu: NSMenu) {
-        fineItem.state = fine ? .on : .off
+        focusItem.state = focus ? .on : .off
+        outputsItem.submenu = outputMenu()
+        alignmentItem.submenu = calibrationMenu()
         songsItem.state = UserDefaults.standard.bool(forKey:"disableSongs") ? .off : .on
         lyricsItem.state = UserDefaults.standard.bool(forKey:"lyricsAllowed") ? .on : .off
         lyricsItem.title = lyricsItem.state == .on ? "Allow LRCLIB Lyrics" : "Lyrics via LRCLIB…"
@@ -229,10 +307,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Touch.tick(.generic)
             player.send(id)
         case .volume(let steps):
+            guard gesturesEnabled || player.demo else { return }
             let preview = player.demo
             audio.change(steps,demo:preview) { [weak self] level in
                 guard let self, self.player.demo == preview else { return }
-                self.notify(.volume(level),seconds:0.85)
+                if !self.focus || self.layout.open { self.notify(.volume(level),seconds:0.85) }
             }
             let time = ProcessInfo.processInfo.systemUptime
             if time-lastTick > 0.055 { Touch.tick(); lastTick = time }
@@ -247,11 +326,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         noticeTimer = task
         DispatchQueue.main.asyncAfter(deadline:.now()+seconds,execute:task)
         dismissLater(seconds)
-    }
-    @objc func toggleFine() {
-        fine.toggle()
-        UserDefaults.standard.set(fine,forKey:"fineVolume")
-        Touch.tick()
     }
     @objc func outputInfo() {
         if player.demo { notify(.output("airpodspro","AirPods · Preview","L 90%   R 95%   Case 60%"),seconds:3.5) }
@@ -291,6 +365,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if hidden { show(); dismissLater(2) }
         else {
             delayed?.cancel()
+            pointerInside = false
             hidden = true
             layout.peek = false
             layout.pinned = false

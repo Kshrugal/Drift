@@ -1,7 +1,14 @@
 import AppKit
+import CoreAudio
 
 extension Controller {
     func smokeTest() {
+        checkOutputs()
+        let top = NSPoint(x:panel.frame.midX,y:ceiling)
+        precondition(Self.contains(top,in:panel.frame))
+        precondition(!Self.contains(NSPoint(x:panel.frame.maxX+1,y:ceiling),in:panel.frame))
+        let limits = AlignmentSettings(["width":400,"height":-100,"x":200])
+        precondition(limits.horizontal == 16 && limits.width == 40 && limits.height == -4)
         print("Notch",layout.notch,layout.top)
         var f = GestureFilter()
         precondition(f.input(dx:-54,dy:3,time:1,began:true,precise:true) == .skip(4))
@@ -24,6 +31,8 @@ extension Controller {
         player.preview(true)
         DispatchQueue.main.asyncAfter(deadline: .now()+1) { [self] in
             snapshot("expanded")
+            spaceChanged()
+            precondition(layout.pinned && layout.open && panel.frame.maxY == ceiling)
             player.send(2)
             precondition(!player.track.playing)
             player.seek(120)
@@ -35,6 +44,10 @@ extension Controller {
             shrink()
             DispatchQueue.main.asyncAfter(deadline: .now()+1) { [self] in
                 snapshot("compact")
+                layout.pinned = false
+                spaceChanged()
+                precondition(!layout.open && !layout.peek && panel.frame.maxY == ceiling)
+                layout.pinned = true
                 // Reverse in mid-animation before checking the final geometry.
                 show()
                 DispatchQueue.main.asyncAfter(deadline: .now()+0.12) { [self] in
@@ -50,6 +63,41 @@ extension Controller {
                 }
             }
         }
+    }
+    func checkOutputs() {
+        let suite = "cadence.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let first = OutputDevice(id:1,uid:"one",name:"Headphones",format:"",icon:"")
+        let second = OutputDevice(id:2,uid:"two",name:"Headphones",format:"",icon:"")
+        var active = first.id
+        let lookup: (AudioDeviceID)->String? = { id in [first,second].first { $0.id == id }?.uid }
+        let write: (AudioDeviceID)->Bool = { active = $0; return true }
+        precondition(AudioOutput.request(second,lookup:lookup,write:write) && active == second.id)
+        precondition(!AudioOutput.request(first,lookup:{ _ in "reused" },write:write) && active == second.id)
+        precondition(!AudioOutput.request(first,lookup:lookup,write:{ _ in false }) && active == second.id)
+        precondition(AudioOutput.request(first,lookup:lookup,write:write) && active == first.id)
+        for key in ["fine","gestures","announce"] {
+            first.toggle(key,defaults:defaults)
+            precondition(first.preference(key,defaults:defaults) != second.preference(key,defaults:defaults))
+        }
+        var f = AudioStreamBasicDescription()
+        f.mFormatID = kAudioFormatLinearPCM
+        f.mBitsPerChannel = 24
+        f.mSampleRate = 96000
+        precondition(AudioOutput.formatLabel(f,rate:44100) == "24-bit · 96 kHz")
+        precondition(AudioOutput.formatLabel(nil,rate:44100) == "44.1 kHz")
+        let routes = audio.available()
+        print("Output count",routes.count)
+        if let output = audio.current {
+            print("Current format",output.format)
+            precondition(routes.contains { $0.uid == output.uid })
+            precondition(outputMenu().items.contains { ($0.representedObject as? OutputDevice)?.uid == output.uid && $0.state == .on })
+        }
+        precondition(calibrationMenu().items.count == 5)
+        menuWillOpen(status.menu!)
+        precondition(status.menu?.item(withTitle:"Audio Output")?.submenu != nil)
+        print("Route selection, disconnect, rejected write, device preferences and calibration passed")
     }
     func features() {
         layout.lines = true

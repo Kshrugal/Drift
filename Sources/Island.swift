@@ -12,6 +12,7 @@ final class Layout: ObservableObject {
     var width: CGFloat { max(472, notch + 272) }
     var height: CGFloat { top + 110 }
     var togglePin: () -> Void = {}
+    var outputs: () -> Void = {}
     var expand: () -> Void = {}
 }
 
@@ -217,8 +218,11 @@ struct Island: View {
                 }.buttonStyle(.plain).help(player.demo ? "Exit Preview" : "Open player")
                     .scaleEffect(open ? 1 : min(h-10,24)/62)
                     .offset(x: open ? -w/2+63 : -x,y: open ? h+2 : (h+1-62)/2)
-                Meter(playing: t.playing,color: t.tint)
-                    .frame(width: 26,height: 22)
+                Button(action:layout.outputs) {
+                    Meter(playing:t.playing,color:t.tint)
+                        .frame(width:26,height:22).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Audio output and device settings")
+                    .accessibilityLabel("Audio Output")
                     .offset(x: open ? w/2-46 : x,y: (h-21)/2)
             }
         }
@@ -333,6 +337,9 @@ struct Island: View {
                     .buttonStyle(.plain).foregroundStyle(.cyan)
             }
             Spacer()
+            Button(action:layout.outputs) {
+                Image(systemName:"airplayaudio").font(.system(size:19)).frame(width:34,height:34)
+            }.buttonStyle(SoftButton()).help("Audio Output")
             ForEach(["com.apple.Music","com.spotify.client","com.tidal.desktop"],id: \.self) { id in
                 if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
                     Button { Touch.tick(); NSWorkspace.shared.open(url) } label: {
