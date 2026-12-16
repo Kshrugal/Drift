@@ -4,11 +4,17 @@ Open Cadence.app, then hover at the top center of the built-in display. When idl
 
 Cadence uses the current macOS Now Playing session. Browsers, videos and podcasts may take over that session. Players determine which data and controls are available. Animated bars indicate playback, not measured sound levels. The app records no audio. Only opt-in lyric searches use the network. It does not install a login item.
 
-## New in 1.2
+## New in 1.3
+
+- Hold Option while scrolling for slower volume adjustment, or enable Fine Volume in the waveform menu to keep it on. Fine mode uses three times the finger travel per percentage point. Actual steps depend on the device. No gain or volume changes are made on connection.
+- Choose Audio Output to see the current system output. USB DACs show their nominal sample rate when available. This is the device setting, not an indication of track quality. A player using a separate exclusive output may differ. Use the DAC control if macOS cannot set the volume.
+- Cadence anchors to the full screen edge, shortens hover delays and updates the volume bar without smoothing successive changes.
+
+## Gestures and notifications
 
 - With the pointer over a playing or paused track, swipe left with two fingers for next or right for previous. Slide up or down to adjust the default output volume. Fixed-volume outputs may need their own controls. Preview simulates volume locally. Haptics follow the Trackpad Haptics setting.
 - Show Track Changes expands the island for 2.4 seconds. Moving into it opens the controls. Turn this off in the waveform menu for privacy during screen sharing.
-- When AirPods become the active Bluetooth output, Cadence shows the available battery readings. Use AirPods Battery in the menu to refresh. macOS may request Bluetooth access. These readings use optional private IOBluetooth properties. The case may be asleep or stale. Silent Preview uses example readings.
+- When the active output changes, Cadence identifies the device. Bluetooth earbuds show battery levels when macOS exposes them, otherwise the Bluetooth connection and available sample rate. Use Audio Output in the menu to refresh. macOS may request Bluetooth access. These readings use optional private IOBluetooth properties. The case may be asleep or stale. Silent Preview uses example readings.
 - Click the speech bubble for synced lyrics. Enable Lyrics allows Cadence to send title and artist to https://lrclib.net/api/search when lyrics are visible. Artist, song and duration are matched locally. Use the menu to revoke access. The last few results stay in memory until quit. Preview lyrics are local.
 - Cadence listens for output changes instead of polling. The meter animates on Core Animation layers. The lyric clock sleeps until the next cue. The seek bar pauses its timeline while collapsed.
 

@@ -7,11 +7,18 @@ extension Controller {
         precondition(f.input(dx:-54,dy:3,time:1,began:true,precise:true) == .skip(4))
         precondition(f.input(dx:-78,dy:17,time:1.1,began:false,precise:true) == nil)
         precondition(f.input(dx:55,dy:1,time:2,began:true,precise:true) == .skip(5))
-        precondition(f.input(dx:3,dy:24,time:3,began:true,precise:true) == .volume(2))
-        precondition(f.input(dx:90,dy:-12,time:3.1,began:false,precise:true) == .volume(-1))
+        precondition(f.input(dx:3,dy:8,time:3,began:true,precise:true) == .volume(2))
+        precondition(f.input(dx:90,dy:-4,time:3.1,began:false,precise:true) == .volume(-1))
         precondition(Cue.parse("[00:03.25][00:04.50]test").map(\.time) == [3.25,4.5])
         let volume = AudioOutput()
-        precondition(volume.adjust(100,demo:true) == 100 && volume.adjust(-100,demo:true) == 0)
+        volume.change(100,demo:true) { precondition($0 == 100) }
+        volume.change(-100,demo:true) { precondition($0 == 0) }
+        precondition(f.input(dx:0,dy:4,time:4,began:true,precise:true,fine:true) == nil)
+        precondition(f.input(dx:0,dy:8,time:4.1,began:false,precise:true,fine:true) == .volume(1))
+        precondition(AudioOutput.matches("WF-1000XM5","wf 1000xm5"))
+        precondition(!AudioOutput.matches("Buds","Buds Pro"))
+        precondition(AudioOutput.rateLabel(44100) == "44.1 kHz")
+        precondition(AudioOutput.rateLabel(96000) == "96 kHz")
         layout.pinned = true
         show()
         player.preview(true)
@@ -46,7 +53,7 @@ extension Controller {
     }
     func features() {
         layout.lines = true
-        battery()
+        outputInfo()
         DispatchQueue.main.asyncAfter(deadline:.now()+0.55) { [self] in
             snapshot("lyrics")
             layout.lines = false
@@ -64,6 +71,10 @@ extension Controller {
             precondition(player.track.title == "Drift")
             snapshot("song")
         }
+        DispatchQueue.main.asyncAfter(deadline:.now()+5.0) { [self] in
+            notify(.output("cable.connector","USB DAC · Preview","USB · 96 kHz"),seconds:1.3)
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+5.6) { [self] in snapshot("dac") }
         DispatchQueue.main.asyncAfter(deadline:.now()+9) { [self] in finishTest() }
     }
     func finishTest() {
@@ -76,7 +87,9 @@ extension Controller {
         NSApp.terminate(nil)
     }
     func snapshot(_ name: String) {
+        precondition(abs(panel.frame.maxY-ceiling) < 0.01)
         let view = panel.contentView!
+        precondition(abs(view.subviews[0].frame.maxY-view.bounds.maxY) < 0.01)
         print(name,panel.frame,view.bounds)
         let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds,to: rep)

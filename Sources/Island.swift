@@ -185,7 +185,7 @@ struct Island: View {
         let x = (layout.notch + 40) / 2
         let shape = Outline(width: open ? w : mini,height: open ? layout.height - (layout.peek ? 32 : 0) : h+2)
         let motion: Animation? = reduce ? nil :
-            .spring(response: open ? 0.38 : 0.32,dampingFraction: open ? 0.84 : 0.91)
+            .spring(response: open ? 0.28 : 0.24,dampingFraction: open ? 0.84 : 0.91)
         ZStack(alignment: .top) {
             Color.black
             RadialGradient(colors: [t.tint.opacity(0.23),.clear],center: UnitPoint(x: 0.11,y: 0.78),
@@ -199,7 +199,7 @@ struct Island: View {
             .scaleEffect(reduce || open ? 1 : 0.9,anchor: .top)
             .offset(y: reduce || open ? 0 : -15)
             .opacity(open ? 1 : 0)
-            .animation(.easeOut(duration: open ? 0.2 : 0.1).delay(open && !reduce ? 0.065 : 0),value: open)
+            .animation(.easeOut(duration: open ? 0.13 : 0.08).delay(open && !reduce ? 0.018 : 0),value: open)
             .allowsHitTesting(open).accessibilityHidden(!open)
             if t.active {
                 Button {
@@ -232,8 +232,8 @@ struct Island: View {
         .animation(reduce ? nil : .easeInOut(duration: 0.24),value: t.tint)
         .animation(motion,value:layout.peek)
         .animation(.easeInOut(duration:0.18),value:layout.lines)
-        .animation(.easeOut(duration:0.16),value:layout.notice)
-        .animation(reduce ? .easeOut(duration:0.15) : .spring(response:0.39,dampingFraction:0.89),value:t.identity)
+        .animation(.easeOut(duration:0.09),value:layout.notice != nil)
+        .animation(reduce ? .easeOut(duration:0.15) : .spring(response:0.29,dampingFraction:0.89),value:t.identity)
         .preferredColorScheme(.dark)
     }
 
@@ -361,12 +361,16 @@ struct Readout: View {
             case .volume(let value):
                 Image(systemName: value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 if let value {
-                    ProgressView(value:Double(value),total:100).tint(.white)
+                    GeometryReader { geo in
+                        Capsule().fill(.white.opacity(0.2)).overlay(alignment:.leading) {
+                            Capsule().fill(.white).frame(width:geo.size.width * CGFloat(value)/100)
+                        }
+                    }.frame(height:5).transaction { $0.animation = nil }
                     Text("\(value)%").monospacedDigit().frame(width:43)
-                } else { Text("Volume fixed by output device") }
-            case .pods(let name,let battery):
-                Image(systemName:"airpodspro").foregroundStyle(.mint)
-                Text(name).lineLimit(1)
+                } else { Text("No software volume · Use device control") }
+            case .output(let icon,let name,let battery):
+                Image(systemName:icon).foregroundStyle(.mint)
+                Text(name).lineLimit(1).help(name)
                 Spacer(minLength:2)
                 Text(battery).foregroundStyle(.mint).monospacedDigit().layoutPriority(1)
             }

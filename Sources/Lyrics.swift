@@ -50,7 +50,7 @@ struct Cue: Equatable {
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
         guard let endpoint = url.url else { message = "Track unavailable"; return }
         var request = URLRequest(url:endpoint,timeoutInterval:8)
-        request.setValue("Cadence v1.2 (file:///Applications/Cadence.app/Contents/Resources/README.md)",forHTTPHeaderField:"User-Agent")
+        request.setValue("Cadence v1.3 (file:///Applications/Cadence.app/Contents/Resources/README.md)",forHTTPHeaderField:"User-Agent")
         do {
             try await Task.sleep(for:.milliseconds(350))
             let (data,response) = try await Self.session.data(for:request)

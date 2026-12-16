@@ -2,6 +2,8 @@ import SwiftUI
 import Combine
 
 final class IslandPanel: NSPanel {
+    // This panel deliberately occupies the menu-bar area, even after a display change.
+    override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
     var scroll: ((NSEvent) -> Void)?
     override func sendEvent(_ event: NSEvent) {
         if event.type == .scrollWheel {
@@ -34,6 +36,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var panel: IslandPanel!
     let audio = AudioOutput()
     private var gestures = GestureFilter()
+    private var fineItem: NSMenuItem!
+    private var fine = UserDefaults.standard.bool(forKey:"fineVolume")
     private var previousTrack = ""
     private var lastTick = -1.0
     private var noticeTimer: DispatchWorkItem?
@@ -56,14 +60,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel = IslandPanel(contentRect: .zero,styleMask: [.borderless,.nonactivatingPanel],
                         backing: .buffered,defer: false)
         panel.scroll = { [weak self] event in
-            guard let self, self.player.track.active else { return }
+            guard let self else { return }
             let sign = event.isDirectionInvertedFromDevice ? 1.0 : -1.0
             if let action = self.gestures.input(dx:event.scrollingDeltaX*sign,dy:-event.scrollingDeltaY*sign,
-                time:event.timestamp,began:event.phase.contains(.began),precise:event.hasPreciseScrollingDeltas) {
+                time:event.timestamp,began:event.phase.contains(.began),precise:event.hasPreciseScrollingDeltas,fine:self.fine || event.modifierFlags.contains(.option)) {
                 self.handle(action)
             }
         }
-        audio.onPods = { [weak self] name,charge in self?.notify(.pods(name,charge),seconds:3.5) }
+        audio.onOutput = { [weak self] notice in self?.notify(notice,seconds:2.6) }
         audio.start()
         panel.backgroundColor = .clear
         panel.isOpaque = false
@@ -74,6 +78,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
         panel.animationBehavior = .none
         let view = Surface(rootView: Island(player: player,layout: layout))
+        view.safeAreaRegions = []
         view.sizingOptions = []
         view.hover = { [weak self] inside in self?.hover(inside) }
         // The hosting view stays at full size even when the window clips its edges.
@@ -95,7 +100,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hapticItem = menu.addItem(withTitle: "Trackpad Haptics",action: #selector(toggleHaptics),keyEquivalent: "")
         songsItem = menu.addItem(withTitle: "Show Track Changes",action:#selector(toggleSongs),keyEquivalent:"")
         lyricsItem = menu.addItem(withTitle: "Allow LRCLIB Lyrics",action:#selector(toggleLyrics),keyEquivalent:"")
-        menu.addItem(withTitle:"AirPods Battery",action:#selector(battery),keyEquivalent:"")
+        fineItem = menu.addItem(withTitle:"Fine Volume",action:#selector(toggleFine),keyEquivalent:"")
+        menu.addItem(withTitle:"Audio Output",action:#selector(outputInfo),keyEquivalent:"")
         hideItem = menu.addItem(withTitle: "Hide Island",action: #selector(hide),keyEquivalent: "h")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Cadence",action: #selector(NSApplication.terminate(_:)),keyEquivalent: "q")
@@ -117,7 +123,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             self.dismissLater(2.4)
                         }
                         self.songTimer = task
-                        DispatchQueue.main.asyncAfter(deadline:.now()+0.12,execute:task)
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.065,execute:task)
                     }
                 }
                 guard !self.layout.open else { return }
@@ -154,12 +160,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let width = large ? layout.width+30 : layout.notch+(player.track.active ? 100 : 18)
         let height = large ? layout.height+24 : layout.top+2
         let rect = NSRect(x: center-width/2,y: ceiling-height,width: width,height: height)
-        guard panel.frame != rect else { return }
+
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
             panel.setFrame(rect,display: false)
             if let host = panel.contentView?.subviews.first {
-                host.setFrameOrigin(NSPoint(x: (width-host.frame.width)/2,y: height-host.frame.height))
+                host.setFrameOrigin(NSPoint(x: (width-host.frame.width)/2,y: panel.frame.height-host.frame.height))
             }
         }
     }
@@ -174,8 +180,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Touch.tick()
             }
             delayed = work
-            DispatchQueue.main.asyncAfter(deadline: .now()+0.085,execute: work)
-        } else { dismissLater(0.22) }
+            DispatchQueue.main.asyncAfter(deadline: .now()+0.045,execute: work)
+        } else { dismissLater(0.16) }
     }
     func show(peek: Bool = false) {
         layout.peek = peek
@@ -204,9 +210,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.fit(false)
         }
         resize = work
-        DispatchQueue.main.asyncAfter(deadline: .now()+0.44,execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.32,execute: work)
     }
     func menuWillOpen(_ menu: NSMenu) {
+        fineItem.state = fine ? .on : .off
         songsItem.state = UserDefaults.standard.bool(forKey:"disableSongs") ? .off : .on
         lyricsItem.state = UserDefaults.standard.bool(forKey:"lyricsAllowed") ? .on : .off
         lyricsItem.title = lyricsItem.state == .on ? "Allow LRCLIB Lyrics" : "Lyrics via LRCLIB…"
@@ -218,27 +225,36 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func handle(_ action: GestureAction) {
         switch action {
         case .skip(let id):
+            guard player.track.active else { return }
             Touch.tick(.generic)
             player.send(id)
         case .volume(let steps):
-            let level = audio.adjust(steps,demo:player.demo)
+            let preview = player.demo
+            audio.change(steps,demo:preview) { [weak self] level in
+                guard let self, self.player.demo == preview else { return }
+                self.notify(.volume(level),seconds:0.85)
+            }
             let time = ProcessInfo.processInfo.systemUptime
-            if time-lastTick > 0.075 { Touch.tick(); lastTick = time }
-            notify(.volume(level),seconds:1.15)
+            if time-lastTick > 0.055 { Touch.tick(); lastTick = time }
         }
     }
     func notify(_ notice: Notice,seconds: Double) {
         guard !hidden else { return }
         noticeTimer?.cancel()
-        layout.notice = notice
+        if layout.notice != notice { layout.notice = notice }
         if !layout.open || layout.peek { show() }
         let task = DispatchWorkItem { [weak self] in self?.layout.notice = nil }
         noticeTimer = task
         DispatchQueue.main.asyncAfter(deadline:.now()+seconds,execute:task)
         dismissLater(seconds)
     }
-    @objc func battery() {
-        if player.demo { notify(.pods("AirPods · Preview","L 90%   R 95%   Case 60%"),seconds:3.5) }
+    @objc func toggleFine() {
+        fine.toggle()
+        UserDefaults.standard.set(fine,forKey:"fineVolume")
+        Touch.tick()
+    }
+    @objc func outputInfo() {
+        if player.demo { notify(.output("airpodspro","AirPods · Preview","L 90%   R 95%   Case 60%"),seconds:3.5) }
         else { audio.report(manual:true) }
     }
     @objc func toggleSongs() {
