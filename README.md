@@ -1,5 +1,7 @@
 # Cadence
 
+**Looking for the combined app?** [Drift 0.9.0](Drift/) brings the notch player, Dock, search and focus controls together. Run `cd Drift && ./build.sh` to build it. The standalone Cadence player remains at the repository root. Quit Cadence before enabling Drift’s island.
+
 Open Cadence.app, then hover at the top center of the built-in display. When idle, the island offers shortcuts to installed players. During playback, hover for controls, drag the timeline to seek, click the cover to activate the player, or use the pin to keep it expanded. The waveform menu in the macOS menu bar includes Hide Island, Silent Preview and Quit. Exit preview from the menu or click its cover. Preview uses simulated tracks and never sends commands to your music player.
 
 Cadence uses the current macOS Now Playing session. Browsers, videos and podcasts may take over that session. Players determine which data and controls are available. Animated bars indicate playback, not measured sound levels. The app records no audio. Only opt-in lyric searches use the network. It does not install a login item.
