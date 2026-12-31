@@ -33,7 +33,7 @@ struct GestureFilter {
     }
 }
 
-final class AudioOutput {
+@MainActor final class AudioOutput {
     private let system = AudioObjectID(kAudioObjectSystemObject)
     private var route = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,mElement: kAudioObjectPropertyElementMain)
@@ -44,13 +44,13 @@ final class AudioOutput {
     var onOutput: ((Notice) -> Void)?
     var allowReport: () -> Bool = { true }
     var onRoute: (() -> Void)?
-    private let worker = DispatchQueue(label:"Cadence.volume",qos:.userInteractive)
+    private let worker = DispatchQueue(label:"Drift.volume",qos:.userInteractive)
     private var busy = false
     private var accumulated = 0
     private var generation = 0
 
     // Keep at most one Core Audio write in flight, coalescing motion on slow USB drivers.
-    func change(_ steps:Int, demo:Bool, reply:@escaping (Int?) -> Void) {
+    func change(_ steps:Int, demo:Bool, reply:@escaping @MainActor @Sendable (Int?) -> Void) {
         if demo {
             previewLevel = min(100,max(0,previewLevel+steps))
             reply(previewLevel)
@@ -73,7 +73,7 @@ final class AudioOutput {
         }
     }
 
-    private func read<T>(_ device: AudioDeviceID,_ selector: AudioObjectPropertySelector,
+    nonisolated private func read<T>(_ device: AudioDeviceID,_ selector: AudioObjectPropertySelector,
                          _ initial: T, output: Bool = false) -> T? {
         var key = AudioObjectPropertyAddress(mSelector: selector,
             mScope: output ? kAudioDevicePropertyScopeOutput : kAudioObjectPropertyScopeGlobal,
@@ -85,9 +85,9 @@ final class AudioOutput {
         }
         return status == noErr ? value : nil
     }
-    private var device: AudioDeviceID? { read(system,route.mSelector,AudioDeviceID(0)) }
+    nonisolated private var device: AudioDeviceID? { read(system,kAudioHardwarePropertyDefaultOutputDevice,AudioDeviceID(0)) }
 
-    private func adjust(_ steps:Int,id:AudioDeviceID) -> Int? {
+    nonisolated private func adjust(_ steps:Int,id:AudioDeviceID) -> Int? {
         guard device == id else { return nil }
         for selector in [kAudioHardwareServiceDeviceProperty_VirtualMainVolume,kAudioDevicePropertyVolumeScalar] {
             guard let level = read(id,selector,Float32(0),output: true), level.isFinite else { continue }
@@ -153,7 +153,7 @@ final class AudioOutput {
         let label = string(kAudioObjectPropertyName)
         let name = label.isEmpty ? "Audio output" : label
         let bluetooth = [kAudioDeviceTransportTypeBluetooth,kAudioDeviceTransportTypeBluetoothLE].contains(transport)
-        guard bluetooth else {
+        guard bluetooth && !prefs.bool(forKey:"noBattery") else {
             let usb = transport == kAudioDeviceTransportTypeUSB
             let icon = usb ? "cable.connector" : "hifispeaker.fill"
             let details = [usb ? "USB" : "",rate].filter { !$0.isEmpty }.joined(separator:" · ")
@@ -198,11 +198,11 @@ struct OutputDevice {
     let format: String
     let icon: String
 
-    func preference(_ key:String, defaults:UserDefaults = .standard) -> Bool {
+    func preference(_ key:String, defaults:UserDefaults = prefs) -> Bool {
         if let saved = defaults.dictionary(forKey:"device."+uid)?[key] as? Bool { return saved }
         return key == "fine" ? defaults.bool(forKey:"fineVolume") : true
     }
-    func toggle(_ key:String, defaults:UserDefaults = .standard) {
+    func toggle(_ key:String, defaults:UserDefaults = prefs) {
         var saved = defaults.dictionary(forKey:"device."+uid) ?? [:]
         saved[key] = !preference(key,defaults:defaults)
         defaults.set(saved,forKey:"device."+uid)
@@ -223,7 +223,7 @@ extension AudioOutput {
         return Array(values.prefix(Int(size)/stride))
     }
 
-    private func propertyString(_ id:AudioObjectID,_ key:AudioObjectPropertySelector) -> String? {
+    nonisolated private func propertyString(_ id:AudioObjectID,_ key:AudioObjectPropertySelector) -> String? {
         guard let raw = read(id,key,Optional<Unmanaged<CFString>>.none) ?? nil else { return nil }
         return raw.takeRetainedValue() as String
     }
@@ -265,12 +265,12 @@ extension AudioOutput {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     // IDs can be reused after a disconnect. Verify the persistent UID before writing.
-    static func request(_ output:OutputDevice,lookup:(AudioDeviceID)->String?,
+    nonisolated static func request(_ output:OutputDevice,lookup:(AudioDeviceID)->String?,
                         write:(AudioDeviceID)->Bool) -> Bool {
         guard lookup(output.id) == output.uid else { return false }
         return write(output.id)
     }
-    func select(_ output:OutputDevice, done:@escaping (Bool)->Void) {
+    func select(_ output:OutputDevice, done:@escaping @MainActor @Sendable (Bool)->Void) {
         worker.async {
             let ok = Self.request(output,lookup:{ self.propertyString($0,kAudioDevicePropertyDeviceUID) }) { target in
                 var id = target

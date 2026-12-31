@@ -1,15 +1,14 @@
 #!/bin/bash
-set -euo pipefail
-cd "$(dirname "$0")"
+set -eu
 export SDKROOT="$(xcode-select -p)/SDKs/MacOSX26.sdk"
+cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=14.0
-export CLANG_MODULE_CACHE_PATH="$PWD/build/modules"
-app="${CADENCE_APP:-$PWD/Cadence.app}"
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/modules"
+app="$PWD/${DRIFT_OUT:-.}/Drift.app"
+mkdir -p .build "$app"/Contents/{MacOS,Resources}
 resources="$app/Contents/Resources"
 framework="$app/Contents/Frameworks/MediaRemoteAdapter.framework"
-mkdir -p "$resources" "$framework/Versions/A/Resources" "$app/Contents/MacOS" build
-cp Info.plist "$app/Contents/"
-cp README.md "$resources/"
+mkdir -p "$framework/Versions/A/Resources"
 cp Vendor/adapter/{bin/mediaremote-adapter.pl,LICENSE} "$resources/"
 (
 cd Vendor/adapter
@@ -24,9 +23,10 @@ echo '{ CFBundleExecutable = MediaRemoteAdapter; CFBundleIdentifier = "com.vande
 plutil -convert xml1 Resources/Info.plist
 codesign --force -s - .
 )
-if [[ "${1:-}" == adapter ]]; then exit 0; fi
-swiftc Tools/Icon.swift -o build/Icon
-build/Icon "$resources/Cadence.icns"
-swiftc -swift-version 5 -O Sources/*.swift -o "$app/Contents/MacOS/Cadence"
+swiftc Icon.swift -o .build/Icon
+.build/Icon "$app"/Contents/Resources/Drift.icns
+swiftc ${DRIFT_FLAGS:-} -swift-version 5 -O -strict-concurrency=complete -warnings-as-errors Sources/*.swift -o .build/Drift
+cp Info.plist "$app"/Contents/
+cp .build/Drift "$app"/Contents/MacOS/
 codesign --force -s - "$app"
-codesign --verify --deep --strict "$app"
+codesign --verify --strict "$app"

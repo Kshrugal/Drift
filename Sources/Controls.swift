@@ -13,7 +13,7 @@ struct AlignmentSettings {
     var saved:[String:Int] { ["x":horizontal,"width":width,"height":height] }
 }
 
-extension Controller {
+extension NotchController {
     func outputMenu() -> NSMenu {
         let menu = NSMenu()
         if player.demo {
@@ -89,7 +89,7 @@ extension Controller {
         delayed?.cancel()
         pointerInside = false
         focus.toggle()
-        UserDefaults.standard.set(focus,forKey:"focus")
+        prefs.set(focus,forKey:"focus")
         songTimer?.cancel()
         if focus {
             layout.pinned = false
@@ -125,11 +125,11 @@ extension Controller {
         var saved = alignment.saved
         if let key = item.representedObject as? String { saved[key] = item.tag }
         else { saved = [:] }
-        UserDefaults.standard.set(saved,forKey:displayKey)
+        prefs.set(saved,forKey:displayKey)
         configure()
         Touch.tick()
     }
     var alignment:AlignmentSettings {
-        AlignmentSettings(UserDefaults.standard.dictionary(forKey:displayKey) as? [String:Int] ?? [:])
+        AlignmentSettings(prefs.dictionary(forKey:displayKey) as? [String:Int] ?? [:])
     }
 }

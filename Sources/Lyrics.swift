@@ -35,6 +35,7 @@ struct Cue: Equatable {
         let duration: Double?
         let syncedLyrics: String?
     }
+    func clear() { cache.removeAll(); cues = []; message = "" }
     func load(_ t: Track, demo: Bool) async {
         cues = []
         message = "Finding synced lyrics…"
@@ -50,10 +51,16 @@ struct Cue: Equatable {
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
         guard let endpoint = url.url else { message = "Track unavailable"; return }
         var request = URLRequest(url:endpoint,timeoutInterval:8)
-        request.setValue("Cadence v1.4 (file:///Applications/Cadence.app/Contents/Resources/README.md)",forHTTPHeaderField:"User-Agent")
+        request.setValue("Drift/\(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "local")",forHTTPHeaderField:"User-Agent")
         do {
             try await Task.sleep(for:.milliseconds(350))
-            let (data,response) = try await Self.session.data(for:request)
+            let (bytes,response) = try await Self.session.bytes(for:request)
+            guard response.expectedContentLength <= 2_000_000 else { throw URLError(.dataLengthExceedsMaximum) }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 2_000_000 else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
+            }
             try Task.checkCancellation()
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 message = "Lyrics service unavailable"; return
@@ -75,7 +82,7 @@ struct Cue: Equatable {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
-        return URLSession(configuration:config)
+        return URLSession(configuration:config,delegate:LyricsRedirect(),delegateQueue:nil)
     }()
 }
 
@@ -111,5 +118,11 @@ struct LiveLines: View {
         var playing: Bool
         var date: Date
         var elapsed,rate: Double
+    }
+}
+
+private final class LyricsRedirect:NSObject,URLSessionTaskDelegate {
+    func urlSession(_ session:URLSession, task:URLSessionTask, willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping (URLRequest?)->Void) {
+        completionHandler(request.url?.scheme == "https" && request.url?.host == "lrclib.net" ? request : nil)
     }
 }
